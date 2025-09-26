@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Cyber Sinkhole Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        margin: 20px;
+        background: #f7f7f7;
+      }
+      h1 {
+        color: #333;
+      }
+      .summary {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      canvas {
+        max-width: 700px;
+        margin-top: 20px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        margin-top: 30px;
+        background: #fff;
+        border-radius: 8px;
+        overflow: hidden;
+        box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+      }
+      th,
+      td {
+        border: 1px solid #ccc;
+        padding: 8px;
+        text-align: left;
+      }
+      th {
+        background: #333;
+        color: #fff;
+      }
+      .sql {
+        background: #ffe6e6;
+      }
+      .xss {
+        background: #fff0cc;
+      }
+      .bruteforce {
+        background: #e6f0ff;
+      }
+      .malware {
+        background: #f0e6ff;
+      }
+      .ddos {
+        background: #ffffcc;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Cyber Sinkhole Dashboard</h1>
+
+    <div class="summary">
+      <h3>Attack Distribution</h3>
+      <canvas id="attackChart" width="400" height="200"></canvas>
+    </div>
+
+    <h3>Captured Events</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>Source IP</th>
+          <th>Attack Type</th>
+          <th>Payload</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for log in logs %}
+        <tr
+          class="{% if log.payload.attack == 'SQL Injection' %}sql {% elif log.payload.attack == 'Cross-Site Scripting (XSS)' %}xss {% elif log.payload.attack == 'Brute Force Login' %}bruteforce {% elif log.payload.attack == 'Malware Upload' %}malware {% elif log.payload.attack == 'DDoS Attempt' %}ddos{% endif %}"
+        >
+          <td>{{ log.time }}</td>
+          <td>{{ log.ip }}</td>
+          <td>{{ log.payload.attack }}</td>
+          <td><pre>{{ log.payload.payload }}</pre></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <!-- Socket.IO + bar chart script -->
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+    <script>
+      const labels = ['SQL Injection', 'XSS', 'Brute Force', 'Malware', 'DDoS'];
+      const getCount = (label) => {
+        const mapping = {
+          'SQL Injection': {{ logs|selectattr('payload.attack','equalto','SQL Injection')|list|length }},
+          'Cross-Site Scripting (XSS)': {{ logs|selectattr('payload.attack','equalto','Cross-Site Scripting (XSS)')|list|length }},
+          'Brute Force Login': {{ logs|selectattr('payload.attack','equalto','Brute Force Login')|list|length }},
+          'Malware Upload': {{ logs|selectattr('payload.attack','equalto','Malware Upload')|list|length }},
+          'DDoS Attempt': {{ logs|selectattr('payload.attack','equalto','DDoS Attempt')|list|length }}
+        };
+        return mapping[label] || 0;
+      };
+      const counts = labels.map(l => getCount(l));
+
+      const ctx = document.getElementById('attackChart').getContext('2d');
+      const chart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [{
+            label: 'Attack counts',
+            data: counts,
+            backgroundColor: ['#ff4d4d','#ff9933','#3399ff','#9966ff','#ffff66']
+          }]
+        },
+        options: { scales: { y: { beginAtZero: true } }, plugins: { legend: { display: false } } }
+      });
+
+      const socket = io();
+      socket.on('connect', () => { console.log('Connected to sinkhole socket'); });
+
+      socket.on('new_event', (data) => {
+        const entry = data.entry;
+        const blocked = data.blocked;
+
+        const tbody = document.querySelector('table tbody') || (function(){
+          const t = document.querySelector('table');
+          const b = document.createElement('tbody'); t.appendChild(b); return b;
+        })();
+
+        const tr = document.createElement('tr');
+        const attackType = (entry.payload && entry.payload.attack) || 'Unknown';
+        let cls = '';
+        if (attackType.includes('SQL Injection')) cls='sql';
+        else if (attackType.includes('Cross-Site Scripting')) cls='xss';
+        else if (attackType.includes('Brute Force')) cls='bruteforce';
+        else if (attackType.includes('Malware')) cls='malware';
+        else if (attackType.includes('DDoS')) cls='ddos';
+        tr.className = cls;
+        tr.innerHTML = `<td>${entry.time}</td><td>${entry.ip}</td><td>${attackType}</td><td><pre>${entry.payload.payload||'-'}</pre></td>`;
+        if (tbody.firstChild) tbody.insertBefore(tr, tbody.firstChild);
+        else tbody.appendChild(tr);
+
+        // update chart
+        if (attackType.includes('SQL Injection')) chart.data.datasets[0].data[0] += 1;
+        else if (attackType.includes('Cross-Site Scripting')) chart.data.datasets[0].data[1] += 1;
+        else if (attackType.includes('Brute Force')) chart.data.datasets[0].data[2] += 1;
+        else if (attackType.includes('Malware')) chart.data.datasets[0].data[3] += 1;
+        else if (attackType.includes('DDoS')) chart.data.datasets[0].data[4] += 1;
+        chart.update();
+
+        // show small blocked note
+        if (blocked) {
+          const note = document.createElement('div');
+          note.style.fontSize = '12px';
+          note.style.color = blocked.ok ? 'green' : 'red';
+          note.textContent = `IP ${blocked.ip} ${blocked.ok ? 'blocked' : 'failed'}: ${blocked.msg}`;
+          document.body.insertBefore(note, document.querySelector('.summary'));
+          setTimeout(()=>note.remove(), 8000);
+        }
+      });
+    </script>
+  </body>
+</html>
